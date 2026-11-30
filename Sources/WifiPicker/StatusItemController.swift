@@ -11,9 +11,9 @@ final class StatusItemController: NSObject {
     private var closesOnOutsideClick = true
     private var activationObserver: NSObjectProtocol?
 
-    init(model: PickerModel, frameDumper: FrameDumper? = nil) {
+    init(model: PickerModel, frameDumper: FrameDumper? = nil, demoHover: DemoHover? = nil) {
         self.model = model
-        panel = PickerPanel(content: PickerRootView(model: model, frameDumper: frameDumper))
+        panel = PickerPanel(content: PickerRootView(model: model, frameDumper: frameDumper, demoHover: demoHover))
         super.init()
         statusItem.button?.target = self
         statusItem.button?.action = #selector(statusItemClicked)
@@ -37,7 +37,7 @@ final class StatusItemController: NSObject {
         panel.appearance = NSAppearance(named: .darkAqua)
         panel.recordingScale = PanelRecorder.scale
         closesOnOutsideClick = false
-        return panel.contentView.map { PanelRecorder(directory: directory, view: $0) }
+        return panel.contentView.map { PanelRecorder(directory: directory, window: panel, view: $0) }
     }
 
     private func handlePanelEvent(_ event: PanelLifecycleEvent) {
