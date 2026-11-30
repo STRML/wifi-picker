@@ -5,6 +5,7 @@ import WifiPickerCore
 @MainActor
 final class PickerPanel: NSPanel {
     var keyHandler: (@MainActor (PanelKey) -> Bool)?
+    var recordingScale: CGFloat?
     private var topEdge: CGFloat = 0
 
     init<Content: View>(content: Content) {
@@ -27,6 +28,7 @@ final class PickerPanel: NSPanel {
     }
 
     override var canBecomeKey: Bool { true }
+    override var backingScaleFactor: CGFloat { recordingScale ?? super.backingScaleFactor }
     override var canBecomeMain: Bool { false }
 
     static func screen(containing rect: NSRect) -> NSScreen? {

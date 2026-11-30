@@ -32,6 +32,12 @@ final class StatusItemController: NSObject {
         model.close()
     }
 
+    func recorder(writingTo directory: String) -> PanelRecorder? {
+        panel.appearance = NSAppearance(named: .darkAqua)
+        panel.recordingScale = PanelRecorder.scale
+        return panel.contentView.map { PanelRecorder(directory: directory, view: $0) }
+    }
+
     private func handlePanelEvent(_ event: PanelLifecycleEvent) {
         switch event {
         case .opened:

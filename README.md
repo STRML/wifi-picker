@@ -12,7 +12,10 @@
 ![Notarized](https://img.shields.io/badge/notarized-Developer%20ID-2ea44f?style=for-the-badge)
 ![Swift 6](https://img.shields.io/badge/Swift-6-f05138?style=for-the-badge&logo=swift&logoColor=white)
 
-<img src="docs/screenshot.png" width="720" alt="Wi-Fi Picker showing Hotspots, Known and Other columns with connection stats in the header">
+<picture>
+  <source media="(prefers-reduced-motion: reduce)" srcset="docs/screenshot.png">
+  <img src="docs/screenshot.webp" width="720" alt="Wi-Fi Picker opens, rescans without moving any row, then joins another network from the keyboard">
+</picture>
 
 </div>
 
@@ -87,7 +90,7 @@ swift test                     # core layout tests, including a 500-run property
 scripts/install.sh             # build, sign with your Apple Development identity, install to ~/Applications
 scripts/release.sh 1.0.0       # universal build, Developer ID signing, notarization via `asc`, stapled zip
 WifiPicker.app/Contents/MacOS/WifiPicker --demo --open-panel   # fake networks, for screenshots
-swift scripts/make-screenshot.swift panel.png docs/screenshot.png   # wallpaper + menu bar around a panel capture
+scripts/make-animation.sh      # re-record docs/screenshot.webp (needs img2webp)
 ```
 
 Requires Xcode 16+ (Swift 6 toolchain). Signing identities are set in `scripts/bundle.sh` and
