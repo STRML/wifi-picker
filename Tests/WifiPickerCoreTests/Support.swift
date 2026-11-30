@@ -46,6 +46,7 @@ final class TestClock: @unchecked Sendable {
     private let lock = NSLock()
     private var current: Date
     private var sleepers: [CheckedContinuation<Void, any Error>] = []
+    private var sleepWaiters: [CheckedContinuation<Void, Never>] = []
 
     init(start: Date = t0) {
         current = start
@@ -74,6 +75,22 @@ final class TestClock: @unchecked Sendable {
         }
     }
 
+    func advanceThroughNextTick(by interval: TimeInterval) async {
+        await untilSleeping()
+        advance(by: interval)
+        await untilSleeping()
+    }
+
+    private func untilSleeping() async {
+        await withCheckedContinuation { continuation in
+            lock.lock()
+            let sleeping = !sleepers.isEmpty
+            if !sleeping { sleepWaiters.append(continuation) }
+            lock.unlock()
+            if sleeping { continuation.resume() }
+        }
+    }
+
     func makeClock() -> PickerClock {
         PickerClock(
             now: { self.now },
@@ -86,7 +103,10 @@ final class TestClock: @unchecked Sendable {
                             continuation.resume(throwing: CancellationError())
                         } else {
                             self.sleepers.append(continuation)
+                            let waiters = self.sleepWaiters
+                            self.sleepWaiters.removeAll()
                             self.lock.unlock()
+                            waiters.forEach { $0.resume() }
                         }
                     }
                 } onCancel: {
