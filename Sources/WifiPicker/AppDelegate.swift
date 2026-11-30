@@ -26,8 +26,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         guard options.openPanel || options.recordTourPath != nil else { return }
         Task {
             try? await Task.sleep(for: .seconds(1))
+            guard let path = options.recordTourPath else { return controller.open() }
+            guard let recorder = controller.recorder(writingTo: path) else { DemoTour.fail("the panel has no content view") }
             controller.open()
-            guard let path = options.recordTourPath, let recorder = controller.recorder(writingTo: path) else { return }
+            _ = await model.open().value
             await DemoTour(model: model, recorder: recorder).run()
         }
     }

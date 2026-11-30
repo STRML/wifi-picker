@@ -119,11 +119,14 @@ final class TestClock: @unchecked Sendable {
     private func cancelAllSleepers() {
         lock.lock()
         let pending = sleepers
+        let waiters = sleepWaiters
         sleepers.removeAll()
+        sleepWaiters.removeAll()
         lock.unlock()
         for sleeper in pending {
             sleeper.resume(throwing: CancellationError())
         }
+        waiters.forEach { $0.resume() }
     }
 }
 

@@ -1,7 +1,9 @@
 #!/bin/bash
-# Records the demo tour and writes docs/screenshot.webp.
+# Records the demo tour and writes docs/screenshot.webp plus its still, docs/screenshot.png.
 # Needs img2webp (brew install webp). The panel appears on screen for about 12 seconds.
 set -euo pipefail
+
+command -v img2webp >/dev/null || { echo "img2webp not found: brew install webp" >&2; exit 1; }
 
 root="$(cd "$(dirname "$0")/.." && pwd)"
 work="$(mktemp -d "${TMPDIR:-/tmp}/wifi-picker-animation.XXXXXX")"
@@ -30,5 +32,8 @@ for frame in "$work"/frames/[0-9]*.png; do
     last_ms="$ms"
 done
 encode+=(-d "$hold_ms" "$last")
-img2webp "${encode[@]}" -o docs/screenshot.webp
+img2webp "${encode[@]}" -o "$work/screenshot.webp"
+set -- "$work"/raw/*.png
+"$work/compose" "$1" "$work/screenshot.png" >/dev/null
+mv "$work/screenshot.webp" "$work/screenshot.png" docs/
 echo "wrote docs/screenshot.webp ($(ls "$work/raw" | wc -l | tr -d ' ') frames)"

@@ -8,6 +8,7 @@ final class StatusItemController: NSObject {
     private let panel: PickerPanel
     private let model: PickerModel
     private var outsideClickMonitor: Any?
+    private var closesOnOutsideClick = true
     private var activationObserver: NSObjectProtocol?
 
     init(model: PickerModel, frameDumper: FrameDumper? = nil) {
@@ -35,6 +36,7 @@ final class StatusItemController: NSObject {
     func recorder(writingTo directory: String) -> PanelRecorder? {
         panel.appearance = NSAppearance(named: .darkAqua)
         panel.recordingScale = PanelRecorder.scale
+        closesOnOutsideClick = false
         return panel.contentView.map { PanelRecorder(directory: directory, view: $0) }
     }
 
@@ -100,7 +102,7 @@ final class StatusItemController: NSObject {
     }
 
     private func installOutsideClickMonitor() {
-        guard outsideClickMonitor == nil else { return }
+        guard closesOnOutsideClick, outsideClickMonitor == nil else { return }
         outsideClickMonitor = NSEvent.addGlobalMonitorForEvents(
             matching: [.leftMouseDown, .rightMouseDown, .otherMouseDown]
         ) { [weak self] _ in
