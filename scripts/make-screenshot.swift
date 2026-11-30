@@ -1,30 +1,62 @@
-// Draws a macOS menu bar and wallpaper with a panel frame from `--record-tour` under it.
-// scripts/make-animation.sh runs this. All pairs in one call share a canvas that fits the tallest panel.
-// An input of "closed" draws the desktop with no panel.
+// Draws a macOS menu bar, wallpaper and mouse pointer around the panel frames from `--record-tour`.
+// scripts/make-animation.sh runs this. Output frames are named by their start time in milliseconds.
+//   make-screenshot.swift still <recording dir> <out.png>
+//   make-screenshot.swift tour <recording dir> <out dir>
 import AppKit
 
-struct Shot {
-    let panel: NSImage?
-    let out: String
+struct Pointer {
+    var position: CGPoint
+    var pressed = false
+}
+
+struct Sample {
+    let ms: Int
+    let pointer: Pointer
+}
+
+struct PanelFrame {
+    let ms: Int
+    let image: NSImage
 
     var size: NSSize {
-        guard let rep = panel?.representations.first else { return .zero }
+        guard let rep = image.representations.first else { return .zero }
         return NSSize(width: rep.pixelsWide, height: rep.pixelsHigh)
     }
 }
 
-let args = Array(CommandLine.arguments.dropFirst())
-guard !args.isEmpty, args.count.isMultiple(of: 2) else {
-    fatalError("usage: make-screenshot.swift (<panel.png>|closed <out.png>)...")
-}
-let shots = stride(from: 0, to: args.count, by: 2).map { index -> Shot in
-    if args[index] == "closed" { return Shot(panel: nil, out: args[index + 1]) }
-    guard let panel = NSImage(contentsOfFile: args[index]) else { fatalError("cannot read \(args[index])") }
-    return Shot(panel: panel, out: args[index + 1])
+struct Shot {
+    let panel: PanelFrame?
+    let pointer: Pointer?
+    let out: String
 }
 
+func loadFrames(_ directory: String) throws -> [PanelFrame] {
+    try FileManager.default.contentsOfDirectory(atPath: directory).filter { $0.hasSuffix(".png") }.sorted().map { name in
+        guard let ms = Int(name.dropLast(4)), let image = NSImage(contentsOfFile: "\(directory)/\(name)") else {
+            fatalError("bad frame \(name)")
+        }
+        return PanelFrame(ms: ms, image: image)
+    }
+}
+
+func loadSamples(_ directory: String) throws -> [Sample] {
+    try String(contentsOfFile: "\(directory)/pointer.txt", encoding: .utf8).split(separator: "\n").map { line in
+        let fields = line.split(separator: " ").compactMap { Double($0) }
+        guard fields.count == 4 else { fatalError("bad pointer line \(line)") }
+        return Sample(ms: Int(fields[0]), pointer: Pointer(position: CGPoint(x: fields[1], y: fields[2]), pressed: fields[3] == 1))
+    }
+}
+
+let args = Array(CommandLine.arguments.dropFirst())
+guard args.count == 3, ["still", "tour"].contains(args[0]) else {
+    fatalError("usage: make-screenshot.swift still|tour <recording dir> <out>")
+}
+let frames = try loadFrames(args[1])
+guard let firstFrame = frames.first else { fatalError("no frames in \(args[1])") }
+let canvasFrames = args[0] == "still" ? [firstFrame] : frames
+
 let scale: CGFloat = 2
-let panelSize = NSSize(width: shots.map(\.size.width).max()!, height: shots.map(\.size.height).max()!)
+let panelSize = NSSize(width: canvasFrames.map(\.size.width).max()!, height: canvasFrames.map(\.size.height).max()!)
 let barHeight = 24 * scale
 let panelLeft: CGFloat = 530
 let panelTopInset = barHeight + 13
@@ -103,10 +135,9 @@ func drawHighlight(centerX wifiCenter: CGFloat) {
     NSBezierPath(roundedRect: pill, xRadius: 6 * scale, yRadius: 6 * scale).fill()
 }
 
-func drawPanel(_ shot: Shot) {
-    guard let panel = shot.panel else { return }
+func drawPanel(_ panel: PanelFrame) {
     let top = canvas.height - panelTopInset
-    let frame = NSRect(x: panelLeft, y: top - shot.size.height, width: shot.size.width, height: shot.size.height)
+    let frame = NSRect(x: panelLeft, y: top - panel.size.height, width: panel.size.width, height: panel.size.height)
     let outline = NSBezierPath(roundedRect: frame, xRadius: 12 * scale, yRadius: 12 * scale)
 
     NSGraphicsContext.saveGraphicsState()
@@ -121,11 +152,33 @@ func drawPanel(_ shot: Shot) {
 
     NSGraphicsContext.saveGraphicsState()
     outline.addClip()
-    panel.draw(in: frame)
+    panel.image.draw(in: frame)
     NSGraphicsContext.restoreGraphicsState()
     color(1, 1, 1, 0.18).setStroke()
     outline.lineWidth = scale
     outline.stroke()
+}
+
+func drawPointer(_ pointer: Pointer) {
+    let tip = NSPoint(x: panelLeft + pointer.position.x * scale, y: canvas.height - panelTopInset - pointer.position.y * scale)
+    if pointer.pressed {
+        color(1, 1, 1, 0.35).setFill()
+        NSBezierPath(ovalIn: NSRect(x: tip.x - 26, y: tip.y - 26, width: 52, height: 52)).fill()
+    }
+    let outline: [(CGFloat, CGFloat)] = [(0, 0), (0, -17), (4, -13.2), (6.6, -19.2), (9.2, -18.1), (6.6, -12.2), (12, -12)]
+    let size = scale * 1.35
+    let arrow = NSBezierPath()
+    for (index, point) in outline.enumerated() {
+        let vertex = NSPoint(x: tip.x + point.0 * size, y: tip.y + point.1 * size)
+        index == 0 ? arrow.move(to: vertex) : arrow.line(to: vertex)
+    }
+    arrow.close()
+    arrow.lineJoinStyle = .round
+    arrow.lineWidth = 2 * scale
+    color(1, 1, 1).setStroke()
+    arrow.stroke()
+    color(0, 0, 0).setFill()
+    arrow.fill()
 }
 
 func render(_ shot: Shot) throws {
@@ -137,12 +190,54 @@ func render(_ shot: Shot) throws {
     NSBezierPath(roundedRect: bounds, xRadius: 28, yRadius: 28).addClip()
     drawWallpaper()
     drawMenuBar(highlightWifi: shot.panel != nil)
-    drawPanel(shot)
+    if let panel = shot.panel { drawPanel(panel) }
+    if let pointer = shot.pointer { drawPointer(pointer) }
     NSGraphicsContext.restoreGraphicsState()
     try rep.representation(using: .png, properties: [:])!.write(to: URL(fileURLWithPath: shot.out))
     print("wrote \(shot.out) \(Int(canvas.width))x\(Int(canvas.height))")
 }
 
-for shot in shots {
-    try render(shot)
+let openingPause = 500
+let openingMove = 800
+let openingClick = 160
+let opening = openingPause + openingMove + openingClick
+let tick = 33
+
+func smooth(_ progress: Double) -> Double { progress * progress * (3 - 2 * progress) }
+
+func openingShots(to target: CGPoint, in directory: String) -> [Shot] {
+    let origin = CGPoint(x: -120, y: 300)
+    let ticks = [0] + Array(stride(from: openingPause, to: openingPause + openingMove, by: tick)) + [openingPause + openingMove]
+    return ticks.map { ms in
+        let eased = smooth(min(1, max(0, Double(ms - openingPause) / Double(openingMove))))
+        let position = CGPoint(x: origin.x + (target.x - origin.x) * eased, y: origin.y + (target.y - origin.y) * eased)
+        let pressed = ms == openingPause + openingMove
+        return Shot(panel: nil, pointer: Pointer(position: position, pressed: pressed), out: path(ms, in: directory))
+    }
+}
+
+func path(_ ms: Int, in directory: String) -> String {
+    directory + "/" + String(format: "%06d.png", ms)
+}
+
+func panelShots(_ samples: [Sample], in directory: String) -> [Shot] {
+    var shots: [Shot] = []
+    var previous: (Int, CGPoint, Bool)?
+    let end = max(frames.last!.ms, samples.last!.ms)
+    for ms in Array(stride(from: 0, to: end, by: tick)) + [end] {
+        let panel = frames.last { $0.ms <= ms } ?? firstFrame
+        let pointer = (samples.last { $0.ms <= ms } ?? samples[0]).pointer
+        if let previous, previous == (panel.ms, pointer.position, pointer.pressed) { continue }
+        previous = (panel.ms, pointer.position, pointer.pressed)
+        shots.append(Shot(panel: panel, pointer: pointer, out: path(opening + ms, in: directory)))
+    }
+    return shots
+}
+
+if args[0] == "still" {
+    try render(Shot(panel: firstFrame, pointer: nil, out: args[2]))
+} else {
+    let samples = try loadSamples(args[1])
+    let shots = openingShots(to: samples[0].pointer.position, in: args[2]) + panelShots(samples, in: args[2])
+    for shot in shots { try autoreleasepool { try render(shot) } }
 }

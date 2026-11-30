@@ -18,7 +18,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             model.onScanFinished = { dumper.scanFinished() }
             return dumper
         }
-        let controller = StatusItemController(model: model, frameDumper: dumper)
+        let demoHover = options.recordTourPath == nil ? nil : DemoHover()
+        let controller = StatusItemController(model: model, frameDumper: dumper, demoHover: demoHover)
         self.model = model
         self.dumper = dumper
         self.controller = controller
@@ -26,11 +27,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         guard options.openPanel || options.recordTourPath != nil else { return }
         Task {
             try? await Task.sleep(for: .seconds(1))
-            guard let path = options.recordTourPath else { return controller.open() }
+            guard let path = options.recordTourPath, let demoHover else { return controller.open() }
             guard let recorder = controller.recorder(writingTo: path) else { DemoTour.fail("the panel has no content view") }
             controller.open()
             _ = await model.open().value
-            await DemoTour(model: model, recorder: recorder).run()
+            await DemoTour(model: model, recorder: recorder, hover: demoHover).run()
         }
     }
 }

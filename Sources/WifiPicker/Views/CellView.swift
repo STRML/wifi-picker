@@ -12,6 +12,7 @@ struct CellView: View {
     let activate: () -> Void
     @State private var hovering = false
     @Environment(\.captureCellFrames) private var captureCellFrames
+    @Environment(\.demoHover) private var demoHover
 
     private var interactive: Bool { !cell.dimmed }
 
@@ -30,7 +31,7 @@ struct CellView: View {
             .frame(width: Metrics.cellWidth, height: Metrics.cellHeight)
             .contentShape(Rectangle())
         }
-        .buttonStyle(CellButtonStyle(isCurrent: isCurrent, isFocused: isFocused, hovering: hovering && interactive))
+        .buttonStyle(CellButtonStyle(isCurrent: isCurrent, isFocused: isFocused, hovering: (hovering || demoHover?.ssid == ssid) && interactive))
         .focusEffectDisabled()
         .disabled(!interactive)
         .opacity(cell.dimmed ? 0.4 : 1)

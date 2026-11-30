@@ -4,36 +4,36 @@ import AppKit
 @MainActor
 final class PanelRecorder {
     static let scale: CGFloat = 2
-    private static let interval: Duration = .milliseconds(80)
-    private static let firstPaint: Duration = .milliseconds(400)
+    private static let interval: Duration = .milliseconds(40)
 
-    private let directory: URL
+    let directory: URL
+    let window: NSWindow
     private let view: NSView
-    private var lastFrame: Data?
+    private var lastPixels: Data?
 
-    init(directory: String, view: NSView) {
+    init(directory: String, window: NSWindow, view: NSView) {
         self.directory = URL(fileURLWithPath: directory, isDirectory: true)
+        self.window = window
         self.view = view
     }
 
-    func run() async throws {
-        try await Task.sleep(for: Self.firstPaint)
-        let clock = ContinuousClock()
-        let start = clock.now
+    func run(from start: ContinuousClock.Instant) async throws {
         while !Task.isCancelled {
-            let elapsed = (clock.now - start) / .milliseconds(1)
+            let elapsed = (ContinuousClock.now - start) / .milliseconds(1)
             try capture(milliseconds: Int(elapsed))
             try? await Task.sleep(for: Self.interval)
         }
     }
 
     private func capture(milliseconds: Int) throws {
-        guard let frame = render(), frame != lastFrame else { return }
-        lastFrame = frame
-        try frame.write(to: directory.appendingPathComponent(String(format: "%06d.png", milliseconds)))
+        guard let rep = render(), let bytes = rep.bitmapData else { return }
+        let pixels = Data(bytes: bytes, count: rep.bytesPerRow * rep.pixelsHigh)
+        guard pixels != lastPixels, let png = rep.representation(using: .png, properties: [:]) else { return }
+        lastPixels = pixels
+        try png.write(to: directory.appendingPathComponent(String(format: "%06d.png", milliseconds)))
     }
 
-    private func render() -> Data? {
+    private func render() -> NSBitmapImageRep? {
         let size = view.bounds.size
         guard let rep = NSBitmapImageRep(
             bitmapDataPlanes: nil, pixelsWide: Int(size.width * Self.scale), pixelsHigh: Int(size.height * Self.scale),
@@ -42,6 +42,6 @@ final class PanelRecorder {
         ) else { return nil }
         rep.size = size
         view.cacheDisplay(in: view.bounds, to: rep)
-        return rep.representation(using: .png, properties: [:])
+        return rep
     }
 }

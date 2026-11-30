@@ -14,7 +14,7 @@
 
 <picture>
   <source media="(prefers-reduced-motion: reduce)" srcset="docs/screenshot.png">
-  <img src="docs/screenshot.webp" width="720" alt="Wi-Fi Picker opens, rescans without moving any row, then joins another network from the keyboard">
+  <img src="docs/screenshot.webp" width="720" alt="Wi-Fi Picker opens, rescans without moving any row, then joins another network with a click">
 </picture>
 
 </div>
