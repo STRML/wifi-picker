@@ -309,8 +309,7 @@ import WifiPickerCore
         #expect(await model.open().value)
         #expect(try #require(model.cell(for: "Fading")).dimmed == false)
 
-        clock.advance(by: PickerSession.dimInterval)
-        await drainMainActor()
+        await clock.advanceThroughNextTick(by: PickerSession.dimInterval)
         #expect(try #require(model.cell(for: "Fading")).dimmed)
 
         model.activate("Fading")

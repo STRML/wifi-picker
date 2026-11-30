@@ -1,13 +1,23 @@
 import Foundation
+import os
 import WifiPickerCore
 
 final class DemoEnvironment: PickerEnvironment, @unchecked Sendable {
     let events: AsyncStream<PickerEnvironmentEvent>
     let initialLocationAccess: LocationAccess = .granted
 
-    private let continuation: AsyncStream<PickerEnvironmentEvent>.Continuation
+    private struct State {
+        var interface = InterfaceState(powerOn: true, ssid: DemoNetworks.current, rssi: -44)
+        var samples = DemoNetworks.samples
+        var stats = DemoNetworks.stats
+    }
 
-    init() {
+    private let continuation: AsyncStream<PickerEnvironmentEvent>.Continuation
+    private let state = OSAllocatedUnfairLock(initialState: State())
+    private let latency: Duration
+
+    init(latency: Duration = .zero) {
+        self.latency = latency
         let pair = AsyncStream.makeStream(of: PickerEnvironmentEvent.self, bufferingPolicy: .unbounded)
         events = pair.stream
         continuation = pair.continuation
@@ -19,7 +29,7 @@ final class DemoEnvironment: PickerEnvironment, @unchecked Sendable {
 
     func cachedSamples() async -> [ScanSample] {
         emitDemo()
-        return DemoNetworks.samples
+        return snapshot.samples
     }
 
     @MainActor
@@ -31,31 +41,57 @@ final class DemoEnvironment: PickerEnvironment, @unchecked Sendable {
 
     func scan() {
         continuation.yield(.scanStarted)
-        emitDemo()
-        continuation.yield(.scanFinished(failed: false))
+        afterLatency { [self] in
+            if latency > .zero { state.withLock { $0.samples = DemoNetworks.rescanned } }
+            emitDemo()
+            continuation.yield(.scanFinished(failed: false))
+        }
     }
 
     func setPower(_ on: Bool) {
-        let state = InterfaceState(
+        let interface = InterfaceState(
             powerOn: on,
             ssid: on ? DemoNetworks.current : nil,
             rssi: on ? -44 : nil
         )
-        continuation.yield(.powerChanged(state))
+        state.withLock {
+            $0.interface = interface
+            $0.stats = DemoNetworks.stats
+        }
+        continuation.yield(.powerChanged(interface))
         if !on { continuation.yield(.stats(nil)) }
     }
 
     func join(ssid: String, password: String?, secure: Bool) {
-        continuation.yield(.interface(InterfaceState(powerOn: true, ssid: ssid, rssi: -48)))
-        continuation.yield(.joinFinished(ssid: ssid, outcome: .connected))
+        afterLatency { [self] in
+            let interface = InterfaceState(powerOn: true, ssid: ssid, rssi: -48)
+            state.withLock {
+                $0.interface = interface
+                $0.stats = DemoNetworks.joinedStats
+            }
+            continuation.yield(.interface(interface))
+            continuation.yield(.stats(DemoNetworks.joinedStats))
+            continuation.yield(.joinFinished(ssid: ssid, outcome: .connected))
+        }
     }
 
     func setLive(_ on: Bool) {
-        continuation.yield(.stats(on ? DemoNetworks.stats : nil))
+        continuation.yield(.stats(on ? snapshot.stats : nil))
+    }
+
+    private var snapshot: State { state.withLock { $0 } }
+
+    private func afterLatency(_ work: @escaping @Sendable () -> Void) {
+        guard latency > .zero else { return work() }
+        Task { [latency] in
+            try? await Task.sleep(for: latency)
+            work()
+        }
     }
 
     private func emitDemo() {
-        continuation.yield(.interface(InterfaceState(powerOn: true, ssid: DemoNetworks.current, rssi: -44)))
-        continuation.yield(.samples(DemoNetworks.samples))
+        let current = snapshot
+        continuation.yield(.interface(current.interface))
+        continuation.yield(.samples(current.samples))
     }
 }

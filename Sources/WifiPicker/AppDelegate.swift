@@ -9,7 +9,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         let options = LaunchOptions(arguments: CommandLine.arguments)
-        let environment: any PickerEnvironment = options.demo ? DemoEnvironment() : MacWiFiEnvironment()
+        let environment: any PickerEnvironment = options.demo
+            ? DemoEnvironment(latency: options.recordTourPath == nil ? .zero : DemoTour.latency)
+            : MacWiFiEnvironment()
         let model = PickerModel(environment: environment)
         let dumper = options.dumpFramesPath.map { path -> FrameDumper in
             let dumper = FrameDumper(path: path)
@@ -21,10 +23,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         self.dumper = dumper
         self.controller = controller
         environment.start()
-        guard options.openPanel else { return }
+        guard options.openPanel || options.recordTourPath != nil else { return }
         Task {
             try? await Task.sleep(for: .seconds(1))
+            guard let path = options.recordTourPath else { return controller.open() }
+            guard let recorder = controller.recorder(writingTo: path) else { DemoTour.fail("the panel has no content view") }
             controller.open()
+            _ = await model.open().value
+            await DemoTour(model: model, recorder: recorder).run()
         }
     }
 }
