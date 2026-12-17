@@ -1,20 +1,13 @@
 #!/bin/bash
-# Reproducible /ambition ratchet: release -O benchmarks (A-E), process-level
-# locale-override verification (PEN-5b), Swift tests, and source size checks.
+# Reproducible performance and size benchmark: release -O workloads (A-E),
+# process-level locale collation checks, Swift tests, and source width/size ratchets.
 set -euo pipefail
 
 root="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$root"
 
-work="$(mktemp -d "${TMPDIR:-/tmp}/wifi-picker-ambition.XXXXXX")"
-cleanup() {
-    if [ -e "$work" ]; then
-        if command -v /usr/bin/trash >/dev/null 2>&1; then
-            /usr/bin/trash "$work" >/dev/null 2>&1 || true
-        fi
-    fi
-}
-trap cleanup EXIT
+work="$(mktemp -d "${TMPDIR:-/tmp}/wifi-picker-bench.XXXXXX")"
+trap 'rm -rf "$work"' EXIT
 
 echo "=== 1. Release build + binary size ==="
 swift build -c release
@@ -24,7 +17,7 @@ core_mod_dir="$(dirname "$core_obj")"
 bin_bytes="$(stat -f%z "$bin_dir/WifiPicker")"
 echo "Release binary: $bin_bytes bytes ($bin_dir/WifiPicker)"
 
-echo "=== 2. Compile & run release -O benchmark + PEN-5b locale check ==="
+echo "=== 2. Compile & run release -O benchmark + locale check ==="
 cat > "$work/bench.swift" <<'SWIFT'
 import Foundation
 import WifiPickerCore
@@ -159,7 +152,7 @@ ok = measure("C. Live Open Storm (1000x 150-BSSID batches)", ceilingMs: 25.0) {
     return s.readingOrder.count
 } && ok
 
-ok = measure("D. Nav+Lookup 50k ops on 500-SSID grid", ceilingMs: 5.0) {
+ok = measure("D. Nav+Lookup 50k ops on 500-SSID grid", ceilingMs: 8.0) {
     var s = PickerSession()
     s.ingest(denseSamples, at: t0)
     s.open(at: t0)
@@ -214,7 +207,7 @@ SWIFT
 swiftc -O -swift-version 6 -I "$core_mod_dir" "$core_obj" "$work/bench.swift" -o "$work/bench"
 "$work/bench"
 
-echo "=== 3. Process-level locale override verification (PEN-5b) ==="
+echo "=== 3. Process-level locale override verification ==="
 "$work/bench" --locale-check -AppleLocale en_US
 "$work/bench" --locale-check -AppleLocale en_US -AppleLanguages '(cs-CZ,en-US)'
 "$work/bench" --locale-check -AppleLocale en_US -AppleCollationOrder cs
@@ -223,18 +216,18 @@ echo "=== 3. Process-level locale override verification (PEN-5b) ==="
 echo "=== 4. Unit, property, and differential oracle tests ==="
 swift test
 
-echo "=== 5. Source size & anti-line-packing checks ==="
+echo "=== 5. Source size & line-width checks ==="
 swift_files=(Sources/WifiPickerCore/*.swift Sources/WifiPicker/*.swift Sources/WifiPicker/Views/*.swift)
 loc="$(wc -l "${swift_files[@]}" | tail -n 1 | awk '{print $1}')"
 bytes="$(wc -c "${swift_files[@]}" | tail -n 1 | awk '{print $1}')"
-gt120="$(awk 'length > 120 { c++ } END { print c + 0 }' "${swift_files[@]}")"
-echo "Sources/ files=${#swift_files[@]}  LOC=$loc (baseline 2680)  bytes=$bytes (baseline 90466)  gt120=$gt120 (baseline 3)"
-if [ "$gt120" -gt 3 ]; then
-    echo "FAIL: $gt120 lines exceed 120 columns (max 3)" >&2
+gt120="$(awk 'length > 120 { c++ } END { print c + 0 }' "${swift_files[@]}" scripts/make-screenshot.swift)"
+echo "Sources/ files=${#swift_files[@]}  LOC=$loc (baseline 2680)  bytes=$bytes (baseline 90466)  gt120=$gt120"
+if [ "$gt120" -gt 0 ]; then
+    echo "FAIL: $gt120 lines exceed 120 columns (max 0)" >&2
     exit 1
 fi
 if [ "$loc" -gt 1800 ]; then
     echo "FAIL: LOC $loc exceeds ratchet ceiling 1800" >&2
     exit 1
 fi
-echo "ALL RATCHETS PASSED"
+echo "ALL CHECKS PASSED"

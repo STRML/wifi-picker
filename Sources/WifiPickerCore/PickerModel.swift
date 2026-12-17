@@ -137,6 +137,7 @@ public final class PickerModel {
         (openTask, clockTask, stats, panelPhase) = (nil, nil, nil, .closed)
         session.close()
         env.setLive(false)
+        // Keep an in-flight join alive across close so reopening still shows its progress.
         joinState = joiningSSID.map { .joining(ssid: $0, fromPasswordSheet: false) } ?? .idle
         onPanelEvent?(.closed)
     }

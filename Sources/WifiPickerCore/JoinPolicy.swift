@@ -9,6 +9,7 @@ public enum JoinPolicy {
         forErrorCode code: Int, fallbackMessage: String? = nil, hadPassword: Bool, secure: Bool
     ) -> JoinOutcome {
         if !hadPassword && secure { return .needsPassword }
+        // CoreWLAN CWErr codes that indicate bad credentials when a password was supplied.
         if hadPassword && (code == -3905 || code == -3906 || code == -3909
             || code == -3912 || code == -3924 || code == -3925)
         {

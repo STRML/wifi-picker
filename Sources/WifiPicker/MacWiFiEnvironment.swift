@@ -48,9 +48,9 @@ final class MacWiFiEnvironment: NSObject, CWEventDelegate, CLLocationManagerDele
         }
     }
     func cachedSamples() async -> [ScanSample] {
-        await withCheckedContinuation { c in queue.async { [self] in c.resume(returning: readCached(true, true)) } }
+        await withCheckedContinuation { c in queue.async { [self] in c.resume(returning: readCached(sync: true)) } }
     }
-    func refreshCache() { queue.async { [self] in sink.yield(.samples(readCached(true, true))) } }
+    func refreshCache() { queue.async { [self] in sink.yield(.samples(readCached(sync: true))) } }
     func setPower(_ on: Bool) {
         queue.async { [self] in
             try? client.interface()?.setPower(on)
@@ -116,7 +116,7 @@ final class MacWiFiEnvironment: NSObject, CWEventDelegate, CLLocationManagerDele
     }
 
     func scanCacheUpdatedForWiFiInterface(withName name: String) {
-        queue.async { [self] in sink.yield(live ? .samples(readCached(false, false)) : .cacheUpdated) }
+        queue.async { [self] in sink.yield(live ? .samples(readCached(sync: false)) : .cacheUpdated) }
     }
     func powerStateDidChangeForWiFiInterface(withName name: String) { queue.async { [self] in syncInterface() } }
     func ssidDidChangeForWiFiInterface(withName name: String) { queue.async { [self] in emitState() } }
@@ -143,13 +143,13 @@ final class MacWiFiEnvironment: NSObject, CWEventDelegate, CLLocationManagerDele
         emitState(iface)
         return iface
     }
-    private func readCached(_ publish: Bool, _ refresh: Bool) -> [ScanSample] {
+    private func readCached(sync: Bool) -> [ScanSample] {
         guard let iface = client.interface() else {
-            if refresh { knownSSIDsCache = [] }
+            if sync { knownSSIDsCache = [] }
             return []
         }
-        let on = publish ? emitState(iface).on : iface.powerOn()
-        if refresh { refreshKnown(iface) }
+        let on = sync ? emitState(iface).on : iface.powerOn()
+        if sync { refreshKnown(iface) }
         return on ? samples(from: iface.cachedScanResults() ?? [], iface: iface) : []
     }
     private func samples(from found: some Collection<CWNetwork>, iface: CWInterface?) -> [ScanSample] {

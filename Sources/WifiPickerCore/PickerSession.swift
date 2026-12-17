@@ -69,6 +69,7 @@ enum HotspotClassifier {
         return eq(buf, k, "flip") || eq(buf, k, "fold")
     }
 
+    // Skip f/k/s because Foundation .caseInsensitive matches non-ASCII folds (ﬁ, K, ſ).
     private static func reqMask(_ w: String) -> UInt32 {
         w.utf8.reduce(0) { acc, b in b == 0x66 || b == 0x6B || b == 0x73 ? acc : acc | (1 << (b - 0x61)) }
     }
@@ -230,10 +231,6 @@ public struct PickerSession: Sendable {
               !collator.identifier.localizedCaseInsensitiveContains("posix"),
               let lang = collator.language.languageCode?.identifier else { return false }
         return lang == "en" || lang == "de" || lang == "fr" || lang == "es" || lang == "ja"
-    }
-
-    static func ssidPrecedes(_ lhs: String, _ rhs: String, locale: Locale? = nil) -> Bool {
-        ssidPrecedes(lhs, rhs, asciiFast: isStandardASCIICollation(locale ?? .current), locale: locale)
     }
 
     static func ssidPrecedes(_ lhs: String, _ rhs: String, asciiFast: Bool, locale: Locale?) -> Bool {

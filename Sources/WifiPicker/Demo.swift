@@ -3,6 +3,7 @@ import os
 import SwiftUI
 import WifiPickerCore
 
+// SwiftUI hover follows only the real cursor, so a recording names the hovered row itself.
 @MainActor @Observable final class DemoHover { var ssid: String? }
 
 struct CellFrames: Equatable {
@@ -82,6 +83,7 @@ final class DemoEnvironment: PickerEnvironment, @unchecked Sendable {
         rssi: -48, noise: -92, channel: 36, band: "5 GHz", width: "160 MHz",
         standard: "Wi-Fi 7", txRate: 2402, ipv4: "10.36.0.9", router: "10.36.0.1"
     )
+    // Fake networks for --demo screenshots so no real location leaks.
     static let initialSamples: [ScanSample] = [
         s("Dave's iPhone 47", -58, true), s("Grandma's Galaxy Fold", -71), s("Hotspot of Last Resort", -80),
         s(current, -44, true), s("Pretty Fly for a Wi-Fi", -61, true), s("Bill Wi the Science Fi", -67, true),
