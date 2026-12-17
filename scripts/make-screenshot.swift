@@ -1,243 +1,155 @@
-// Draws a macOS menu bar, wallpaper and mouse pointer around the panel frames from `--record-tour`.
-// scripts/make-animation.sh runs this. Output frames are named by their start time in milliseconds.
-//   make-screenshot.swift still <recording dir> <out.png>
-//   make-screenshot.swift tour <recording dir> <out dir>
+// Draws a macOS menu bar, wallpaper and mouse pointer around `--record-tour` panel frames.
+//   make-screenshot.swift still|tour <recording dir> <out>
 import AppKit
-
-struct Pointer {
-    var position: CGPoint
-    var pressed = false
-}
-
-struct Sample {
-    let ms: Int
-    let pointer: Pointer
-}
-
-struct PanelFrame {
-    let ms: Int
-    let image: NSImage
-
-    var size: NSSize {
-        guard let rep = image.representations.first else { return .zero }
-        return NSSize(width: rep.pixelsWide, height: rep.pixelsHigh)
-    }
-}
-
-struct Shot {
-    let panel: PanelFrame?
-    let pointer: Pointer?
-    let out: String
-}
-
-func loadFrames(_ directory: String) throws -> [PanelFrame] {
-    try FileManager.default.contentsOfDirectory(atPath: directory).filter { $0.hasSuffix(".png") }.sorted().map { name in
-        guard let ms = Int(name.dropLast(4)), let image = NSImage(contentsOfFile: "\(directory)/\(name)") else {
-            fatalError("bad frame \(name)")
-        }
-        return PanelFrame(ms: ms, image: image)
-    }
-}
-
-func loadSamples(_ directory: String) throws -> [Sample] {
-    try String(contentsOfFile: "\(directory)/pointer.txt", encoding: .utf8).split(separator: "\n").map { line in
-        let fields = line.split(separator: " ").compactMap { Double($0) }
-        guard fields.count == 4 else { fatalError("bad pointer line \(line)") }
-        return Sample(ms: Int(fields[0]), pointer: Pointer(position: CGPoint(x: fields[1], y: fields[2]), pressed: fields[3] == 1))
-    }
-}
+import ImageIO
 
 let args = Array(CommandLine.arguments.dropFirst())
-guard args.count == 3, ["still", "tour"].contains(args[0]) else {
-    fatalError("usage: make-screenshot.swift still|tour <recording dir> <out>")
+guard args.count == 3, ["still", "tour"].contains(args[0]) else { fatalError("usage: make-screenshot.swift still|tour <dir> <out>") }
+let isStill = args[0] == "still"
+let pngs = try FileManager.default.contentsOfDirectory(atPath: args[1]).filter { $0.hasSuffix(".png") }.sorted()
+guard let firstName = pngs.first else { fatalError("no frames in \(args[1])") }
+let frames: [(ms: Int, img: CGImage)] = (isStill ? [firstName] : pngs).map { name in
+    guard let ms = Int(name.dropLast(4)), let src = CGImageSourceCreateWithURL(URL(fileURLWithPath: "\(args[1])/\(name)") as CFURL, nil),
+          let img = CGImageSourceCreateImageAtIndex(src, 0, nil) else { fatalError("bad frame \(name)") }
+    return (ms, img)
 }
-let frames = try loadFrames(args[1])
-guard let firstFrame = frames.first else { fatalError("no frames in \(args[1])") }
-let canvasFrames = args[0] == "still" ? [firstFrame] : frames
+let scale: CGFloat = 2, barH = 24 * scale, panelLeft: CGFloat = 530, panelTop = barH + 13
+let canvas = NSSize(width: panelLeft + CGFloat(frames.map(\.img.width).max()!) + 46, height: panelTop + CGFloat(frames.map(\.img.height).max()!) + 122), bounds = NSRect(origin: .zero, size: canvas), cw = Int(canvas.width), ch = Int(canvas.height)
 
-let scale: CGFloat = 2
-let panelSize = NSSize(width: canvasFrames.map(\.size.width).max()!, height: canvasFrames.map(\.size.height).max()!)
-let barHeight = 24 * scale
-let panelLeft: CGFloat = 530
-let panelTopInset = barHeight + 13
-let canvas = NSSize(width: panelLeft + panelSize.width + 46, height: panelTopInset + panelSize.height + 122)
-
-let bounds = NSRect(origin: .zero, size: canvas)
-
-func color(_ r: CGFloat, _ g: CGFloat, _ b: CGFloat, _ a: CGFloat = 1) -> NSColor {
-    NSColor(red: r, green: g, blue: b, alpha: a)
+@Sendable func rgba(_ r: CGFloat, _ g: CGFloat, _ b: CGFloat, _ a: CGFloat = 1) -> NSColor { NSColor(red: r, green: g, blue: b, alpha: a) }
+@Sendable func makeBitmap(from src: [UInt8]? = nil) -> NSBitmapImageRep {
+    let rep = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: cw, pixelsHigh: ch, bitsPerSample: 8, samplesPerPixel: 4,
+                               hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0)!
+    if let src { _ = src.withUnsafeBytes { memcpy(rep.bitmapData!, $0.baseAddress!, $0.count) } }
+    return rep
 }
-
-func drawWallpaper() {
-    NSGradient(colors: [color(0.06, 0.09, 0.30), color(0.30, 0.14, 0.52), color(0.86, 0.38, 0.42)])!
-        .draw(in: bounds, angle: -35)
-    let glow = NSGradient(colors: [color(0.40, 0.75, 1.0, 0.45), color(0.40, 0.75, 1.0, 0)])!
-    glow.draw(fromCenter: NSPoint(x: canvas.width * 0.18, y: canvas.height * 0.25), radius: 0,
-              toCenter: NSPoint(x: canvas.width * 0.18, y: canvas.height * 0.25), radius: canvas.width * 0.45, options: [])
-}
-
-func symbol(_ name: String, size: CGFloat, weight: NSFont.Weight = .regular) -> NSImage {
-    let config = NSImage.SymbolConfiguration(pointSize: size, weight: weight)
-    let base = NSImage(systemSymbolName: name, accessibilityDescription: nil)!.withSymbolConfiguration(config)!
-    return NSImage(size: base.size, flipped: false) { rect in
-        base.draw(in: rect)
-        NSColor.white.set()
-        rect.fill(using: .sourceAtop)
-        return true
-    }
-}
-
-func drawSymbol(_ image: NSImage, centerX: CGFloat) {
-    let y = canvas.height - barHeight / 2 - image.size.height / 2
-    image.draw(in: NSRect(x: centerX - image.size.width / 2, y: y, width: image.size.width, height: image.size.height))
-}
-
-@discardableResult
-func drawText(_ text: String, x: CGFloat, bold: Bool = false, alignRight: Bool = false) -> CGFloat {
-    let font = NSFont.systemFont(ofSize: 13 * scale, weight: bold ? .bold : .medium)
-    let attributed = NSAttributedString(string: text, attributes: [.font: font, .foregroundColor: NSColor.white])
-    let size = attributed.size()
-    let originX = alignRight ? x - size.width : x
-    attributed.draw(at: NSPoint(x: originX, y: canvas.height - barHeight / 2 - size.height / 2))
-    return size.width
-}
-
-func drawMenuBar(highlightWifi: Bool) {
-    color(0, 0, 0, 0.22).setFill()
-    NSRect(x: 0, y: canvas.height - barHeight, width: canvas.width, height: barHeight).fill()
-
-    var x: CGFloat = 20 * scale
-    drawSymbol(symbol("apple.logo", size: 14 * scale, weight: .semibold), centerX: x)
-    x += 22 * scale
-    x += drawText("Finder", x: x, bold: true) + 20 * scale
-    for item in ["File", "Edit", "View", "Go", "Window", "Help"] {
-        x += drawText(item, x: x) + 20 * scale
-    }
-
-    var right = canvas.width - 14 * scale
-    right -= drawText("Thu Nov 20  9:41 AM", x: right, alignRight: true) + 16 * scale
-    let control = symbol("switch.2", size: 13 * scale, weight: .semibold)
-    drawSymbol(control, centerX: right - control.size.width / 2)
-    right -= control.size.width + 18 * scale
-    let battery = symbol("battery.100percent", size: 13 * scale)
-    drawSymbol(battery, centerX: right - battery.size.width / 2)
-    right -= battery.size.width + 22 * scale
-
-    let wifi = symbol("wifi", size: 14 * scale, weight: .semibold)
-    let wifiCenter = right - wifi.size.width / 2
-    if highlightWifi { drawHighlight(centerX: wifiCenter) }
-    drawSymbol(wifi, centerX: wifiCenter)
-}
-
-func drawHighlight(centerX wifiCenter: CGFloat) {
-    let pill = NSRect(x: wifiCenter - 16 * scale, y: canvas.height - barHeight + 2 * scale, width: 32 * scale, height: barHeight - 4 * scale)
-    color(1, 1, 1, 0.28).setFill()
-    NSBezierPath(roundedRect: pill, xRadius: 6 * scale, yRadius: 6 * scale).fill()
-}
-
-func drawPanel(_ panel: PanelFrame) {
-    let top = canvas.height - panelTopInset
-    let frame = NSRect(x: panelLeft, y: top - panel.size.height, width: panel.size.width, height: panel.size.height)
-    let outline = NSBezierPath(roundedRect: frame, xRadius: 12 * scale, yRadius: 12 * scale)
-
+@Sendable func drawOn(_ rep: NSBitmapImageRep, _ body: (CGContext) -> Void) {
     NSGraphicsContext.saveGraphicsState()
-    let shadow = NSShadow()
-    shadow.shadowColor = color(0, 0, 0, 0.55)
-    shadow.shadowBlurRadius = 20 * scale
-    shadow.shadowOffset = NSSize(width: 0, height: -8 * scale)
-    shadow.set()
-    color(0.196, 0.196, 0.196).setFill()
+    NSGraphicsContext.current = NSGraphicsContext(bitmapImageRep: rep)!
+    NSBezierPath(roundedRect: bounds, xRadius: 28, yRadius: 28).addClip()
+    body(NSGraphicsContext.current!.cgContext)
+    NSGraphicsContext.restoreGraphicsState()
+}
+@Sendable func bytesOf(_ rep: NSBitmapImageRep) -> [UInt8] { Array(UnsafeBufferPointer(start: rep.bitmapData!, count: rep.bytesPerRow * ch)) }
+@Sendable func writePNG(_ rep: NSBitmapImageRep, to path: String) throws {
+    guard let img = rep.cgImage, let dst = CGImageDestinationCreateWithURL(URL(fileURLWithPath: path) as CFURL, "public.png" as CFString, 1, nil)
+    else { throw CocoaError(.fileWriteUnknown) }
+    CGImageDestinationAddImage(dst, img, nil)
+    guard CGImageDestinationFinalize(dst) else { throw CocoaError(.fileWriteUnknown) }
+}
+func symbol(_ name: String, _ size: CGFloat, _ w: NSFont.Weight = .regular) -> NSImage { NSImage(systemSymbolName: name, accessibilityDescription: nil)!.withSymbolConfiguration(.init(pointSize: size, weight: w).applying(.init(paletteColors: [.white])))! }
+func drawIcon(_ img: NSImage, cx: CGFloat) { img.draw(in: NSRect(x: cx - img.size.width / 2, y: canvas.height - (barH + img.size.height) / 2, width: img.size.width, height: img.size.height)) }
+@discardableResult func drawText(_ text: String, x: CGFloat, bold: Bool = false, right: Bool = false) -> CGFloat {
+    let attr = NSAttributedString(string: text, attributes: [.font: NSFont.systemFont(ofSize: 13 * scale, weight: bold ? .bold : .medium), .foregroundColor: NSColor.white])
+    attr.draw(at: NSPoint(x: right ? x - attr.size().width : x, y: canvas.height - (barH + attr.size().height) / 2))
+    return attr.size().width
+}
+@Sendable func drawPanel(_ img: CGImage, in cg: CGContext) {
+    let frame = NSRect(x: panelLeft, y: canvas.height - panelTop - CGFloat(img.height), width: CGFloat(img.width), height: CGFloat(img.height)), outline = NSBezierPath(roundedRect: frame, xRadius: 12 * scale, yRadius: 12 * scale)
+    cg.saveGState()
+    cg.setShadow(offset: CGSize(width: 0, height: -8 * scale), blur: 20 * scale, color: rgba(0, 0, 0, 0.55).cgColor)
+    rgba(0.196, 0.196, 0.196).setFill()
     outline.fill()
-    NSGraphicsContext.restoreGraphicsState()
-
-    NSGraphicsContext.saveGraphicsState()
+    cg.restoreGState()
+    cg.saveGState()
     outline.addClip()
-    panel.image.draw(in: frame)
-    NSGraphicsContext.restoreGraphicsState()
-    color(1, 1, 1, 0.18).setStroke()
+    cg.draw(img, in: frame)
+    cg.restoreGState()
+    rgba(1, 1, 1, 0.18).setStroke()
     outline.lineWidth = scale
     outline.stroke()
 }
-
-func drawPointer(_ pointer: Pointer) {
-    let tip = NSPoint(x: panelLeft + pointer.position.x * scale, y: canvas.height - panelTopInset - pointer.position.y * scale)
-    if pointer.pressed {
-        color(1, 1, 1, 0.35).setFill()
+@Sendable func drawPointer(_ pos: CGPoint, pressed: Bool) {
+    let tip = NSPoint(x: panelLeft + pos.x * scale, y: canvas.height - panelTop - pos.y * scale), sz = scale * 1.35, arrow = NSBezierPath()
+    if pressed {
+        rgba(1, 1, 1, 0.35).setFill()
         NSBezierPath(ovalIn: NSRect(x: tip.x - 26, y: tip.y - 26, width: 52, height: 52)).fill()
     }
-    let outline: [(CGFloat, CGFloat)] = [(0, 0), (0, -17), (4, -13.2), (6.6, -19.2), (9.2, -18.1), (6.6, -12.2), (12, -12)]
-    let size = scale * 1.35
-    let arrow = NSBezierPath()
-    for (index, point) in outline.enumerated() {
-        let vertex = NSPoint(x: tip.x + point.0 * size, y: tip.y + point.1 * size)
-        index == 0 ? arrow.move(to: vertex) : arrow.line(to: vertex)
+    for (i, p) in [(0, 0), (0, -17), (4, -13.2), (6.6, -19.2), (9.2, -18.1), (6.6, -12.2), (12, -12)].enumerated() {
+        i == 0 ? arrow.move(to: NSPoint(x: tip.x + p.0 * sz, y: tip.y + p.1 * sz)) : arrow.line(to: NSPoint(x: tip.x + p.0 * sz, y: tip.y + p.1 * sz))
     }
     arrow.close()
-    arrow.lineJoinStyle = .round
-    arrow.lineWidth = 2 * scale
-    color(1, 1, 1).setStroke()
+    (arrow.lineJoinStyle, arrow.lineWidth) = (.round, 2 * scale)
+    rgba(1, 1, 1).setStroke()
     arrow.stroke()
-    color(0, 0, 0).setFill()
+    rgba(0, 0, 0).setFill()
     arrow.fill()
 }
-
-func render(_ shot: Shot) throws {
-    let rep = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: Int(canvas.width), pixelsHigh: Int(canvas.height),
-                               bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false,
-                               colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0)!
-    NSGraphicsContext.saveGraphicsState()
-    NSGraphicsContext.current = NSGraphicsContext(bitmapImageRep: rep)
-    NSBezierPath(roundedRect: bounds, xRadius: 28, yRadius: 28).addClip()
-    drawWallpaper()
-    drawMenuBar(highlightWifi: shot.panel != nil)
-    if let panel = shot.panel { drawPanel(panel) }
-    if let pointer = shot.pointer { drawPointer(pointer) }
-    NSGraphicsContext.restoreGraphicsState()
-    try rep.representation(using: .png, properties: [:])!.write(to: URL(fileURLWithPath: shot.out))
-    print("wrote \(shot.out) \(Int(canvas.width))x\(Int(canvas.height))")
+let baseRep = makeBitmap(), wifi = symbol("wifi", 14 * scale, .semibold), pillY = canvas.height - barH + 2 * scale
+var wifiX: CGFloat = 0
+func drawWifiHighlight() {
+    rgba(1, 1, 1, 0.28).setFill()
+    NSBezierPath(roundedRect: NSRect(x: wifiX - 16 * scale, y: pillY, width: 32 * scale, height: barH - 4 * scale), xRadius: 6 * scale, yRadius: 6 * scale).fill()
+    drawIcon(wifi, cx: wifiX)
 }
-
-let openingPause = 500
-let openingMove = 800
-let openingClick = 160
-let opening = openingPause + openingMove + openingClick
-let tick = 33
-
-func smooth(_ progress: Double) -> Double { progress * progress * (3 - 2 * progress) }
-
-func openingShots(to target: CGPoint, in directory: String) -> [Shot] {
-    let origin = CGPoint(x: -120, y: 300)
-    let ticks = [0] + Array(stride(from: openingPause, to: openingPause + openingMove, by: tick)) + [openingPause + openingMove]
-    return ticks.map { ms in
-        let eased = smooth(min(1, max(0, Double(ms - openingPause) / Double(openingMove))))
-        let position = CGPoint(x: origin.x + (target.x - origin.x) * eased, y: origin.y + (target.y - origin.y) * eased)
-        let pressed = ms == openingPause + openingMove
-        return Shot(panel: nil, pointer: Pointer(position: position, pressed: pressed), out: path(ms, in: directory))
+drawOn(baseRep) { cg in
+    NSGradient(colors: [rgba(0.06, 0.09, 0.30), rgba(0.30, 0.14, 0.52), rgba(0.86, 0.38, 0.42)])!.draw(in: bounds, angle: -35)
+    let c = NSPoint(x: canvas.width * 0.18, y: canvas.height * 0.25)
+    NSGradient(colors: [rgba(0.40, 0.75, 1.0, 0.45), rgba(0.40, 0.75, 1.0, 0)])!.draw(fromCenter: c, radius: 0, toCenter: c, radius: canvas.width * 0.45, options: [])
+    rgba(0, 0, 0, 0.22).setFill()
+    NSRect(x: 0, y: canvas.height - barH, width: canvas.width, height: barH).fill()
+    var x: CGFloat = 42 * scale, r = canvas.width - 14 * scale
+    drawIcon(symbol("apple.logo", 14 * scale, .semibold), cx: 20 * scale)
+    for item in ["Finder", "File", "Edit", "View", "Go", "Window", "Help"] { x += drawText(item, x: x, bold: item == "Finder") + 20 * scale }
+    r -= drawText("Thu Nov 20  9:41 AM", x: r, right: true) + 16 * scale
+    for (n, w, g): (String, NSFont.Weight, CGFloat) in [("switch.2", .semibold, 18), ("battery.100percent", .regular, 22)] {
+        let img = symbol(n, 13 * scale, w)
+        drawIcon(img, cx: r - img.size.width / 2)
+        r -= img.size.width + g * scale
+    }
+    wifiX = r - wifi.size.width / 2
+    if isStill { drawWifiHighlight() }
+    if isStill { drawPanel(frames[0].img, in: cg) }
+}
+if isStill {
+    try writePNG(baseRep, to: args[2])
+    print("wrote \(args[2]) \(cw)x\(ch)")
+    exit(0)
+}
+let samples = try String(contentsOfFile: "\(args[1])/pointer.txt", encoding: .utf8).split(separator: "\n").map { l -> (Int, CGPoint, Bool) in
+    let f = l.split(separator: " ").compactMap(Double.init)
+    guard f.count == 4 else { fatalError("bad pointer line \(l)") }
+    return (Int(f[0]), CGPoint(x: f[1], y: f[2]), f[3] == 1)
+}
+let pause = 500, move = 800, opening = 1460, tick = 33, target = samples[0].1, origin = CGPoint(x: -120, y: 300)
+let out = { (ms: Int) in "\(args[2])/\(String(format: "%06d.png", ms))" }
+var shots: [(panel: Int?, pos: CGPoint, pressed: Bool, out: String)] =
+    ([0] + Array(stride(from: pause, to: pause + move, by: tick)) + [pause + move]).map { ms in
+        let t = min(1, max(0, Double(ms - pause) / Double(move))), e = t * t * (3 - 2 * t)
+        return (nil, CGPoint(x: origin.x + (target.x - origin.x) * e, y: origin.y + (target.y - origin.y) * e), ms == pause + move, out(ms))
+    }
+var prev: (Int, CGPoint, Bool)?
+for ms in Array(stride(from: 0, to: max(frames.last!.ms, samples.last!.0), by: tick)) + [max(frames.last!.ms, samples.last!.0)] {
+    let p = frames.last { $0.ms <= ms } ?? frames[0], s = samples.last { $0.0 <= ms } ?? samples[0]
+    if let prev, prev == (p.ms, s.1, s.2) { continue }
+    prev = (p.ms, s.1, s.2)
+    shots.append((p.ms, s.1, s.2, out(opening + ms)))
+}
+let offRep = makeBitmap(from: bytesOf(baseRep)), lock = NSLock()
+drawOn(offRep) { _ in drawIcon(wifi, cx: wifiX) }
+drawOn(baseRep) { _ in drawWifiHighlight() }
+let backdropOff = bytesOf(offRep), backdropOn = bytesOf(baseRep), usedSet = Set(shots.compactMap(\.panel)), used = frames.filter { usedSet.contains($0.ms) }
+var panelCache: [Int: [UInt8]] = [:], firstError: Error?
+DispatchQueue.concurrentPerform(iterations: used.count) { i in
+    autoreleasepool {
+        let rep = makeBitmap(from: backdropOn)
+        drawOn(rep) { drawPanel(used[i].img, in: $0) }
+        lock.withLock { panelCache[used[i].ms] = bytesOf(rep) }
     }
 }
-
-func path(_ ms: Int, in directory: String) -> String {
-    directory + "/" + String(format: "%06d.png", ms)
-}
-
-func panelShots(_ samples: [Sample], in directory: String) -> [Shot] {
-    var shots: [Shot] = []
-    var previous: (Int, CGPoint, Bool)?
-    let end = max(frames.last!.ms, samples.last!.ms)
-    for ms in Array(stride(from: 0, to: end, by: tick)) + [end] {
-        let panel = frames.last { $0.ms <= ms } ?? firstFrame
-        let pointer = (samples.last { $0.ms <= ms } ?? samples[0]).pointer
-        if let previous, previous == (panel.ms, pointer.position, pointer.pressed) { continue }
-        previous = (panel.ms, pointer.position, pointer.pressed)
-        shots.append(Shot(panel: panel, pointer: pointer, out: path(opening + ms, in: directory)))
+let panels = panelCache
+DispatchQueue.concurrentPerform(iterations: shots.count) { i in
+    if lock.withLock({ firstError != nil }) { return }
+    autoreleasepool {
+        do {
+            let s = shots[i], base = s.panel.map { panels[$0]! } ?? backdropOff
+            let rep = (Thread.current.threadDictionary["rep"] as? NSBitmapImageRep) ?? makeBitmap()
+            Thread.current.threadDictionary["rep"] = rep
+            _ = base.withUnsafeBytes { memcpy(rep.bitmapData!, $0.baseAddress!, $0.count) }
+            drawOn(rep) { _ in drawPointer(s.pos, pressed: s.pressed) }
+            try writePNG(rep, to: s.out)
+        } catch { lock.withLock { if firstError == nil { firstError = error } } }
     }
-    return shots
 }
-
-if args[0] == "still" {
-    try render(Shot(panel: firstFrame, pointer: nil, out: args[2]))
-} else {
-    let samples = try loadSamples(args[1])
-    let shots = openingShots(to: samples[0].pointer.position, in: args[2]) + panelShots(samples, in: args[2])
-    for shot in shots { try autoreleasepool { try render(shot) } }
-}
+if let firstError { throw firstError }
+for s in shots { print("wrote \(s.out) \(cw)x\(ch)") }
