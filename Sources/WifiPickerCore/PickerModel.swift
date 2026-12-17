@@ -1,54 +1,59 @@
 import Foundation
 import Observation
 
+public enum PickerEnvironmentEvent: Sendable, Equatable {
+    case samples([ScanSample]), cacheUpdated, interface(InterfaceState), powerChanged(InterfaceState)
+    case locationAccess(LocationAccess), scanStarted, scanFinished(failed: Bool)
+    case joinFinished(ssid: String, outcome: JoinOutcome), stats(LinkStats?)
+}
+
+public protocol PickerEnvironment: AnyObject, Sendable {
+    var events: AsyncStream<PickerEnvironmentEvent> { get }
+    var initialLocationAccess: LocationAccess { get }
+    func start()
+    func cachedSamples() async -> [ScanSample]
+    @MainActor func requestLocationIfNeeded()
+    func refreshCache()
+    func scan()
+    func setPower(_ on: Bool)
+    func join(ssid: String, password: String?, secure: Bool)
+    func setLive(_ on: Bool)
+}
+
+public struct PickerClock: Sendable {
+    public var now: @Sendable () -> Date
+    public var sleep: @Sendable (Duration) async throws -> Void
+    public init(now: @escaping @Sendable () -> Date, sleep: @escaping @Sendable (Duration) async throws -> Void) {
+        self.now = now
+        self.sleep = sleep
+    }
+    public static let live = PickerClock(now: { Date() }, sleep: { try await Task.sleep(for: $0) })
+}
+
 public struct PasswordRequest: Equatable, Sendable {
     public let ssid: String
     public let error: String?
-
     public init(ssid: String, error: String?) {
         self.ssid = ssid
         self.error = error
     }
 }
 
-public enum GridMode: Equatable, Sendable {
-    case networks
-    case locationNeeded(LocationAccess)
-    case wifiOff
-}
-
-public enum PanelPhase: Equatable, Sendable {
-    case closed
-    case opening
-    case open
-}
-
-public enum ScanState: Equatable, Sendable {
-    case idle
-    case scanning
-    case failed
-}
-
+public enum GridMode: Equatable, Sendable { case networks, locationNeeded(LocationAccess), wifiOff }
+public enum PanelPhase: Equatable, Sendable { case closed, opening, open }
+public enum ScanState: Equatable, Sendable { case idle, scanning, failed }
+public enum PanelLifecycleEvent: Equatable, Sendable { case opened, layoutGrew, closed }
 public enum JoinState: Equatable, Sendable {
-    case idle
-    case promptingPassword(ssid: String, error: String?)
-    case joining(ssid: String, fromPasswordSheet: Bool)
-    case failed(ssid: String, message: String)
-}
-
-public enum PanelLifecycleEvent: Equatable, Sendable {
-    case opened
-    case layoutGrew
-    case closed
+    case idle, promptingPassword(ssid: String, error: String?)
+    case joining(ssid: String, fromPasswordSheet: Bool), failed(ssid: String, message: String)
 }
 
 @MainActor
 @Observable
 public final class PickerModel {
     public static let cacheFreshness: TimeInterval = 120
-
     private var session = PickerSession()
-    public private(set) var now: Date
+    private var dimVersion: UInt64 = 0
     public private(set) var panelPhase: PanelPhase = .closed
     public private(set) var interface = InterfaceState(powerOn: true, ssid: nil, rssi: nil)
     public private(set) var pendingPower: Bool?
@@ -57,87 +62,48 @@ public final class PickerModel {
     public private(set) var joinState: JoinState = .idle
     public private(set) var focusedSSID: String?
     public private(set) var stats: LinkStats?
-
     @ObservationIgnored public var onPanelEvent: (@MainActor (PanelLifecycleEvent) -> Void)?
     @ObservationIgnored public var onScanFinished: (@MainActor () -> Void)?
-    @ObservationIgnored private var lastCacheUpdate: Date?
-    @ObservationIgnored private var openGeneration: UInt64 = 0
+    @ObservationIgnored private var _now: Date
+    @ObservationIgnored private var lastCache: Date?
+    @ObservationIgnored private var openGen: UInt64 = 0
     @ObservationIgnored private var openTask: Task<Bool, Never>?
     @ObservationIgnored private var clockTask: Task<Void, Never>?
-    @ObservationIgnored private let environment: any PickerEnvironment
+    @ObservationIgnored private let env: any PickerEnvironment
     @ObservationIgnored private let clock: PickerClock
 
     public init(environment: any PickerEnvironment, clock: PickerClock = .live) {
-        self.environment = environment
-        self.clock = clock
-        self.now = clock.now()
-        self.access = environment.initialLocationAccess
-        Task { [weak self] in
-            for await event in environment.events {
-                self?.handle(event)
-            }
-        }
+        (env, self.clock, _now, access) = (environment, clock, clock.now(), environment.initialLocationAccess)
+        Task { [weak self] in for await event in environment.events { self?.handle(event) } }
     }
 
+    public var now: Date { _now }
     public var columns: [LayoutColumn] { session.columns }
     public var tallestColumnCount: Int { session.tallestColumnCount }
     public var isOpen: Bool { panelPhase == .open }
     public var displayedPower: Bool { pendingPower ?? interface.powerOn }
-
+    public var canScan: Bool { access == .granted && interface.powerOn }
+    public var canRescan: Bool { canScan && scanState != .scanning && joiningSSID == nil }
+    public var scanning: Bool { scanState == .scanning }
+    public var isBusy: Bool { scanState == .scanning || joiningSSID != nil }
+    public var title: String { interface.powerOn ? (interface.ssid ?? "Wi-Fi") : "Wi-Fi" }
     public var mode: GridMode {
-        guard access == .granted else { return .locationNeeded(access) }
-        return interface.powerOn ? .networks : .wifiOff
+        access == .granted ? (interface.powerOn ? .networks : .wifiOff) : .locationNeeded(access)
     }
-
-    public var canScan: Bool {
-        access == .granted && interface.powerOn
+    public var joiningSSID: String? { if case .joining(let s, _) = joinState { s } else { nil } }
+    public var statusIsError: Bool {
+        if case .failed = joinState { true } else { joiningSSID == nil && scanState == .failed }
     }
-
-    public var canRescan: Bool {
-        canScan && scanState != .scanning && joiningSSID == nil
-    }
-
-    public var scanning: Bool {
-        scanState == .scanning
-    }
-
-    public var joiningSSID: String? {
-        if case .joining(let ssid, _) = joinState { return ssid }
-        return nil
-    }
-
     public var passwordRequest: PasswordRequest? {
         switch joinState {
-        case .promptingPassword(let ssid, let error):
-            return PasswordRequest(ssid: ssid, error: error)
-        case .joining(let ssid, fromPasswordSheet: true):
-            return PasswordRequest(ssid: ssid, error: nil)
-        case .idle, .joining(_, fromPasswordSheet: false), .failed:
-            return nil
+        case .promptingPassword(let s, let e): PasswordRequest(ssid: s, error: e)
+        case .joining(let s, true): PasswordRequest(ssid: s, error: nil)
+        case .idle, .joining(_, false), .failed: nil
         }
     }
-
-    public var statusIsError: Bool {
-        switch joinState {
-        case .joining: false
-        case .failed: true
-        case .idle, .promptingPassword: scanState == .failed
-        }
-    }
-
-    public var isBusy: Bool {
-        scanState == .scanning || joiningSSID != nil
-    }
-
     public var statusLine: String {
-        switch joinState {
-        case .joining(let ssid, _):
-            return "Joining \(ssid)…"
-        case .failed(_, let message):
-            return message
-        case .idle, .promptingPassword:
-            break
-        }
+        if case .joining(let s, _) = joinState { return "Joining \(s)…" }
+        if case .failed(_, let m) = joinState { return m }
         if scanState == .failed { return "Scan failed" }
         if access != .granted { return "Location access needed" }
         if !interface.powerOn { return "Wi-Fi is off" }
@@ -145,13 +111,9 @@ public final class PickerModel {
         return interface.ssid == nil ? "Not connected" : "Connected"
     }
 
-    public var title: String {
-        guard interface.powerOn, let ssid = interface.ssid else { return "Wi-Fi" }
-        return ssid
-    }
-
     public func cell(for ssid: String) -> LayoutCell? {
-        session.cell(for: ssid, at: now)
+        _ = dimVersion
+        return session.cell(for: ssid, at: _now)
     }
 
     @discardableResult
@@ -159,243 +121,138 @@ public final class PickerModel {
         if let existing = openTask { return existing }
         guard panelPhase == .closed else { return Task { false } }
         panelPhase = .opening
-        openGeneration &+= 1
-        let generation = openGeneration
-        environment.requestLocationIfNeeded()
-        let task = Task { [weak self] () -> Bool in
-            guard let self else { return false }
-            return await self.runOpen(generation: generation)
-        }
+        openGen &+= 1
+        let gen = openGen
+        env.requestLocationIfNeeded()
+        let task = Task { [weak self] in await self?.runOpen(gen: gen) ?? false }
         openTask = task
         return task
     }
 
     public func close() {
         guard panelPhase != .closed else { return }
-        openGeneration &+= 1
+        openGen &+= 1
         openTask?.cancel()
-        openTask = nil
-        panelPhase = .closed
-        session.close()
         clockTask?.cancel()
-        clockTask = nil
-        environment.setLive(false)
-        stats = nil
-        switch joinState {
-        case .joining(let ssid, _):
-            joinState = .joining(ssid: ssid, fromPasswordSheet: false)
-        case .idle, .promptingPassword, .failed:
-            joinState = .idle
-        }
+        (openTask, clockTask, stats, panelPhase) = (nil, nil, nil, .closed)
+        session.close()
+        env.setLive(false)
+        joinState = joiningSSID.map { .joining(ssid: $0, fromPasswordSheet: false) } ?? .idle
         onPanelEvent?(.closed)
     }
 
-    public func rescan() {
-        guard canRescan else { return }
-        environment.scan()
-    }
-
+    public func rescan() { if canRescan { env.scan() } }
+    public func moveFocus(_ direction: MoveDirection) { focusedSSID = session.move(from: focusedSSID, direction) }
+    public func activateFocused() { if let focusedSSID { activate(focusedSSID) } }
+    public func dismissPasswordRequest() { if case .promptingPassword = joinState { joinState = .idle } }
+    public func requestLocation() { env.requestLocationIfNeeded() }
     public func setPower(_ on: Bool) {
         pendingPower = on
-        environment.setPower(on)
-    }
-
-    public func moveFocus(_ direction: MoveDirection) {
-        focusedSSID = session.move(from: focusedSSID, direction)
+        env.setPower(on)
     }
 
     public func activate(_ ssid: String) {
-        guard ssid != interface.ssid else { return }
-        switch joinState {
-        case .idle, .failed: break
-        case .promptingPassword, .joining: return
-        }
-        guard let cell = cell(for: ssid), !cell.dimmed else { return }
+        guard ssid != interface.ssid, passwordRequest == nil, joiningSSID == nil,
+              let cell = cell(for: ssid), !cell.dimmed else { return }
         if JoinPolicy.needsPasswordUpFront(secure: cell.entry.secure, known: cell.entry.known) {
             joinState = .promptingPassword(ssid: ssid, error: nil)
             return
         }
-        startJoin(ssid, password: nil, secure: cell.entry.secure, fromPasswordSheet: false)
-    }
-
-    public func activateFocused() {
-        guard let focusedSSID else { return }
-        activate(focusedSSID)
+        joinState = .joining(ssid: ssid, fromPasswordSheet: false)
+        env.join(ssid: ssid, password: nil, secure: cell.entry.secure)
     }
 
     public func submitPassword(_ password: String) {
         guard case .promptingPassword(let ssid, _) = joinState, !password.isEmpty else { return }
-        startJoin(ssid, password: password, secure: true, fromPasswordSheet: true)
-    }
-
-    public func dismissPasswordRequest() {
-        guard case .promptingPassword = joinState else { return }
-        joinState = .idle
+        joinState = .joining(ssid: ssid, fromPasswordSheet: true)
+        env.join(ssid: ssid, password: password, secure: true)
     }
 
     public func handleKey(_ key: PanelKey) -> Bool {
-        switch key {
-        case .escape:
-            if case .promptingPassword = joinState {
-                joinState = .idle
-            } else {
-                close()
-            }
-            return true
-        case .arrow(let direction):
-            guard passwordRequest == nil else { return false }
-            moveFocus(direction)
-            return true
-        case .confirm:
-            guard passwordRequest == nil else { return false }
-            activateFocused()
+        if case .escape = key {
+            if case .promptingPassword = joinState { joinState = .idle } else { close() }
             return true
         }
-    }
-
-    public func requestLocation() {
-        environment.requestLocationIfNeeded()
-    }
-
-    private func runOpen(generation: UInt64) async -> Bool {
-        defer {
-            if openGeneration == generation { openTask = nil }
-        }
-        let cached = await environment.cachedSamples()
-        guard !Task.isCancelled, panelPhase == .opening, openGeneration == generation else {
-            return false
-        }
-        now = clock.now()
-        session.ingest(cached, at: now)
-        guard session.open(at: now) else {
-            panelPhase = .closed
-            return false
-        }
-        panelPhase = .open
-        focusedSSID = nil
-        if scanState == .failed { scanState = .idle }
-        if case .joining = joinState {
-            // Preserve an in-flight join started before closing.
-        } else {
-            joinState = .idle
-        }
-        startClock()
-        environment.setLive(true)
-        onPanelEvent?(.opened)
-        scanIfCacheStale()
+        guard passwordRequest == nil else { return false }
+        if case .arrow(let direction) = key { moveFocus(direction) } else { activateFocused() }
         return true
     }
 
-    private func scanIfCacheStale() {
-        guard canRescan else { return }
-        guard shouldScanOnOpen(lastCacheUpdate: lastCacheUpdate, now: now) else { return }
-        environment.scan()
-    }
-
-    private func shouldScanOnOpen(lastCacheUpdate: Date?, now: Date) -> Bool {
-        guard let lastCacheUpdate else { return true }
-        return now.timeIntervalSince(lastCacheUpdate) > Self.cacheFreshness
-    }
-
-    private func refreshFromSystem() {
-        environment.refreshCache()
-        rescan()
-    }
-
-    private func startJoin(_ ssid: String, password: String?, secure: Bool, fromPasswordSheet: Bool) {
-        joinState = .joining(ssid: ssid, fromPasswordSheet: fromPasswordSheet)
-        environment.join(ssid: ssid, password: password, secure: secure)
+    private func runOpen(gen: UInt64) async -> Bool {
+        defer { if openGen == gen { openTask = nil } }
+        let cached = await env.cachedSamples()
+        guard !Task.isCancelled, panelPhase == .opening, openGen == gen else { return false }
+        _now = clock.now()
+        session.ingest(cached, at: _now)
+        guard session.open(at: _now) else {
+            panelPhase = .closed
+            return false
+        }
+        (panelPhase, focusedSSID) = (.open, nil)
+        if scanState == .failed { scanState = .idle }
+        if joiningSSID == nil { joinState = .idle }
+        clockTask?.cancel()
+        clockTask = Task { [weak self] in
+            guard let self else { return }
+            while !Task.isCancelled, (try? await clock.sleep(.seconds(5))) != nil, !Task.isCancelled {
+                let old = _now
+                _now = clock.now()
+                if session.dimmingChanged(from: old, to: _now) { dimVersion &+= 1 }
+            }
+        }
+        env.setLive(true)
+        onPanelEvent?(.opened)
+        if canRescan, lastCache.map({ _now.timeIntervalSince($0) > Self.cacheFreshness }) ?? true { env.scan() }
+        return true
     }
 
     private func handle(_ event: PickerEnvironmentEvent) {
         switch event {
         case .samples(let samples):
-            ingest(samples)
-        case .cacheUpdated:
-            lastCacheUpdate = clock.now()
-        case .interface(let state):
-            apply(state, powerSettled: false)
-        case .powerChanged(let state):
-            apply(state, powerSettled: true)
-        case .locationAccess(let newAccess):
-            accessChanged(newAccess)
-        case .scanStarted:
-            scanState = .scanning
+            _now = clock.now()
+            lastCache = _now
+            let prev = session.tallestColumnCount
+            session.ingest(samples, at: _now)
+            if isOpen, session.tallestColumnCount > prev { onPanelEvent?(.layoutGrew) }
+        case .cacheUpdated: lastCache = clock.now()
+        case .interface(let s): apply(s, settled: false)
+        case .powerChanged(let s): apply(s, settled: true)
+        case .locationAccess(let a):
+            access = a
+            if a == .granted, isOpen { refreshAndRescan() }
+        case .scanStarted: scanState = .scanning
         case .scanFinished(let failed):
-            finishScan(failed: failed)
+            (lastCache, scanState) = (clock.now(), failed ? .failed : .idle)
+            onScanFinished?()
         case .joinFinished(let ssid, let outcome):
-            finishJoin(ssid, outcome)
-        case .stats(let value):
-            stats = value
+            guard joiningSSID == ssid else { return }
+            guard isOpen else {
+                joinState = .idle
+                return
+            }
+            joinState = switch outcome {
+            case .connected: .idle
+            case .needsPassword: .promptingPassword(ssid: ssid, error: nil)
+            case .wrongPassword: .promptingPassword(ssid: ssid, error: "Wrong password")
+            case .failed(let msg): .failed(ssid: ssid, message: msg)
+            }
+        case .stats(let value): stats = value
         }
     }
 
-    private func finishJoin(_ ssid: String, _ outcome: JoinOutcome) {
-        guard case .joining(let current, _) = joinState, current == ssid else { return }
-        guard isOpen else {
-            joinState = .idle
-            return
-        }
-        switch outcome {
-        case .connected:
-            joinState = .idle
-        case .needsPassword:
-            joinState = .promptingPassword(ssid: ssid, error: nil)
-        case .wrongPassword:
-            joinState = .promptingPassword(ssid: ssid, error: "Wrong password")
-        case .failed(let message):
-            joinState = .failed(ssid: ssid, message: message)
-        }
-    }
-
-    private func ingest(_ samples: [ScanSample]) {
-        now = clock.now()
-        lastCacheUpdate = now
-        session.ingest(samples, at: now)
-        guard isOpen else { return }
-        onPanelEvent?(.layoutGrew)
-    }
-
-    private func apply(_ state: InterfaceState, powerSettled: Bool) {
+    private func apply(_ state: InterfaceState, settled: Bool) {
         let turnedOn = state.powerOn && !interface.powerOn
-        if powerSettled || pendingPower == state.powerOn {
-            pendingPower = nil
-        }
+        if settled || pendingPower == state.powerOn { pendingPower = nil }
         interface = state
         if !state.powerOn {
             if scanState == .failed { scanState = .idle }
             if case .promptingPassword = joinState { joinState = .idle }
         }
-        if turnedOn && isOpen {
-            refreshFromSystem()
-        }
+        if turnedOn && isOpen { refreshAndRescan() }
     }
 
-    private func finishScan(failed: Bool) {
-        lastCacheUpdate = clock.now()
-        scanState = failed ? .failed : .idle
-        onScanFinished?()
-    }
-
-    private func accessChanged(_ newAccess: LocationAccess) {
-        access = newAccess
-        guard newAccess == .granted, isOpen else { return }
-        refreshFromSystem()
-    }
-
-    private func startClock() {
-        clockTask?.cancel()
-        clockTask = Task { [weak self] in
-            guard let self else { return }
-            while !Task.isCancelled {
-                do {
-                    try await self.clock.sleep(.seconds(5))
-                } catch {
-                    break
-                }
-                guard !Task.isCancelled else { break }
-                self.now = self.clock.now()
-            }
-        }
+    private func refreshAndRescan() {
+        env.refreshCache()
+        rescan()
     }
 }
