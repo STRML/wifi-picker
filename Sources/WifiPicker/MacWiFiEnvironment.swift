@@ -166,7 +166,9 @@ final class MacWiFiEnvironment: NSObject, CWEventDelegate, CLLocationManagerDele
                 secure: !net.supportsSecurity(.none), known: known.contains(ssid)
             ))
             let beats = best[ssid].map { cur in
-                net.rssiValue != cur.rssiValue ? net.rssiValue > cur.rssiValue : (net.bssid ?? "") < (cur.bssid ?? "")
+                ScanSample.isStronger(
+                    rssi: net.rssiValue, bssid: net.bssid ?? "", than: cur.rssiValue, bssid: cur.bssid ?? ""
+                )
             } ?? true
             if beats { best[ssid] = net }
         }
